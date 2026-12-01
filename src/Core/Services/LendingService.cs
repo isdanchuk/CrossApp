@@ -1,40 +1,73 @@
 using Core.Abstractions;
 using Core.Domain;
+using Core.Dto;
+using Core.Events;
 
 namespace Core.Services;
 
-public sealed class LendingService(IBookStore store)
+public sealed class LendingService(IBookStore store, INotificationSink? sink = null)
 {
     private readonly IBookStore _store = store ?? throw new ArgumentNullException(nameof(store));
 
-    public BookCopy AddBook(string isbn, string title)
+    public event EventHandler<BookChangedEventArgs>? Changed;
+
+    private void OnChanged(string copyId, BookChangeKind kind, string? readerId = null, DateTimeOffset? dueDate = null)
     {
-        var id = "C-" + Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        Changed?.Invoke(this, new BookChangedEventArgs(copyId, kind, readerId, dueDate));
+        sink?.Notify($"{DateTimeOffset.Now:HH:mm:ss} {kind} {copyId}");
+    }
+
+    public BookCopy AddBook(string id, string isbn, string title, int year = 2000, string? author = null, int copies = 1)
+    {
         var copy = BookCopy.Create(id, isbn, title);
         _store.Add(copy);
+        OnChanged(copy.Id, BookChangeKind.BookAdded);
         return copy;
     }
 
-    public void IssueCopy(string id)
+    public void IssueCopy(string bookId, string readerId)
     {
-        var copy = _store.GetById(id)
-            ?? throw new InvalidOperationException($"Примірник з id={id} не знайдено.");
+        var copy = _store.GetById(bookId)
+            ?? throw new InvalidOperationException($"Примірник з id={bookId} не знайдено.");
+
         copy.Issue();
         _store.Update(copy);
+
+        var dueDate = DateTimeOffset.Now.AddDays(14);
+        OnChanged(copy.Id, BookChangeKind.CopyIssued, readerId, dueDate);
     }
 
-    public void ReturnCopy(string id)
+    public void ReturnCopy(string bookId, string readerId)
     {
-        var copy = _store.GetById(id)
-            ?? throw new InvalidOperationException($"Примірник з id={id} не знайдено.");
+        var copy = _store.GetById(bookId)
+            ?? throw new InvalidOperationException($"Примірник з id={bookId} не знайдено.");
+
         copy.Return();
         _store.Update(copy);
+
+        OnChanged(copy.Id, BookChangeKind.CopyReturned, readerId);
     }
 
-    public IReadOnlyList<BookCopy> AllBooks() => _store.List();
+    public IReadOnlyList<BookCopy> FindAll(Func<BookCopy, bool> predicate) =>
+        _store.List().Where(predicate).ToList();
 
-    public BookCopy? FindById(string id) => _store.GetById(id);
-
-    public IReadOnlyList<BookCopy> FindAvailable() =>
-        _store.Find(b => !b.IsIssued);
+    public int ImportBooks(IEnumerable<BookDto> dtos, Action<string>? onSkipped = null)
+    {
+        int imported = 0;
+        foreach (var dto in dtos)
+        {
+            try
+            {
+                var copy = BookCopy.Create(dto.Id, dto.Isbn, dto.Title, dto.IsIssued);
+                _store.Add(copy);
+                OnChanged(copy.Id, BookChangeKind.BookAdded);
+                imported++;
+            }
+            catch (Exception ex)
+            {
+                onSkipped?.Invoke($"Пропущено запис '{dto.Id}': {ex.Message}");
+            }
+        }
+        return imported;
+    }
 }

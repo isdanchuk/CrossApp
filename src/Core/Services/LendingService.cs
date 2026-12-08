@@ -5,11 +5,11 @@ using Core.Events;
 
 namespace Core.Services;
 
-public sealed class LendingService(IBookStore store, INotificationSink? sink = null)
+public sealed class LendingService(IBookStore store, INotificationSink? sink = null) 
 {
     private readonly IBookStore _store = store ?? throw new ArgumentNullException(nameof(store));
 
-    public event EventHandler<BookChangedEventArgs>? Changed;
+    public event EventHandler<BookChangedEventArgs>? Changed; // 
 
     private void OnChanged(string copyId, BookChangeKind kind, string? readerId = null, DateTimeOffset? dueDate = null)
     {
@@ -48,10 +48,10 @@ public sealed class LendingService(IBookStore store, INotificationSink? sink = n
         OnChanged(copy.Id, BookChangeKind.CopyReturned, readerId);
     }
 
-    public IReadOnlyList<BookCopy> FindAll(Func<BookCopy, bool> predicate) =>
+    public IReadOnlyList<BookCopy> FindAll(Func<BookCopy, bool> predicate) =>   //           func
         _store.List().Where(predicate).ToList();
 
-    public int ImportBooks(IEnumerable<BookDto> dtos, Action<string>? onSkipped = null)
+    public int ImportBooks(IEnumerable<BookDto> dtos, Action<string>? onSkipped = null)        // action
     {
         int imported = 0;
         foreach (var dto in dtos)

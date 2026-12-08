@@ -1,6 +1,6 @@
 namespace Core.Events;
 
-public sealed class BookChangedEventArgs(
+public sealed class BookChangedEventArgs( //
     string copyId,
     BookChangeKind kind,
     string? readerId = null,

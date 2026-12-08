@@ -3,95 +3,82 @@ using Core.Domain;
 
 namespace Core.Reports;
 
-public sealed record MovementLine(
-    string Sku,
-    int Delta);
-
-public sealed record ProductMovementSummary(
-    string Sku,
-    string Name,
-    int MovementsCount,
-    int TotalDelta);
-
-public sealed record BenchmarkResult(
-    long WithoutMidToListMs,
-    long WithMidToListMs,
-    int TotalLines);
-
 public static class ReportService
 {
+    private static int StockScore(BookCopy copy) => copy.IsIssued ? 0 : 1;
+
     // 1) Фільтр + сортування + проєкція у DTO
-    public static IReadOnlyList<StockLine> LowStock(IEnumerable<Product> source, int threshold) =>
+    public static IReadOnlyList<StockLine> LowStock(IEnumerable<BookCopy> source, int threshold) =>
         source
-            .Where(p => p.Quantity < threshold)
-            .OrderBy(p => p.Quantity)
-            .ThenBy(p => p.Sku, StringComparer.Ordinal)
-            .Select(p => new StockLine(p.Sku, p.Name, p.Quantity, p.Unit))
+            .Where(c => StockScore(c) < threshold)
+            .OrderBy(c => StockScore(c))
+            .ThenBy(c => c.Id, StringComparer.Ordinal)
+            .Select(c => new StockLine(c.Id, c.Title, StockScore(c), c.IsIssued ? "видано" : "прим"))
             .ToList();
 
-    // 2) Топ-N зі стабільним порядком (основний ключ + другий унікальний ключ)
-    public static IReadOnlyList<StockLine> TopByQuantity(IEnumerable<Product> source, int n) =>
+    // 2) Топ-N зі стабільним порядком
+    public static IReadOnlyList<StockLine> TopByQuantity(IEnumerable<BookCopy> source, int n) =>
         source
-            .OrderByDescending(p => p.Quantity)
-            .ThenBy(p => p.Sku, StringComparer.Ordinal)
+            .OrderByDescending(c => StockScore(c))
+            .ThenBy(c => c.Id, StringComparer.Ordinal)
             .Take(n)
-            .Select(p => new StockLine(p.Sku, p.Name, p.Quantity, p.Unit))
+            .Select(c => new StockLine(c.Id, c.Title, StockScore(c), c.Isbn))
             .ToList();
 
-    // 3) Групування за одиницею виміру (без урахування регістру) + агрегати всередині групи
-    public static IReadOnlyList<GroupSummary> ByUnit(IEnumerable<Product> source) =>
+    // 3) Групування за ключем + агрегати всередині групи
+    public static IReadOnlyList<GroupSummary> ByUnit(IEnumerable<BookCopy> source) =>
         source
-            .GroupBy(p => p.Unit, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new GroupSummary(g.Key, g.Count(), g.Sum(p => p.Quantity)))
+            .GroupBy(c => c.Isbn, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new GroupSummary(g.Key, g.Count(), g.Sum(c => StockScore(c))))
             .OrderByDescending(s => s.TotalQuantity)
             .ThenBy(s => s.Key, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    // 4) Агрегати з обробкою порожньої послідовності
-    public static (int Items, int Total, double Average, int Max) Totals(IEnumerable<Product> source)
+    // 4) Агрегати з безпечною обробкою порожньої послідовності
+    public static (int Items, int Total, double Average, int Max) Totals(IEnumerable<BookCopy> source)
     {
         var list = source.ToList();
         return list.Count == 0
             ? (0, 0, 0d, 0)
-            : (list.Count, list.Sum(p => p.Quantity), list.Average(p => p.Quantity), list.Max(p => p.Quantity));
+            : (list.Count, list.Sum(StockScore), list.Average(StockScore), list.Max(StockScore));
     }
 
-    // --- Додаткове завдання 1: Join та GroupJoin двох колекцій ---
-    public static IReadOnlyList<MovementLine> JoinMovements(
-        IEnumerable<Product> products,
-        IEnumerable<(string ProductId, int Delta)> movements) =>
-        products.Join(
-                movements,
-                product => product.Id,
-                movement => movement.ProductId,
-                (product, movement) => new MovementLine(product.Sku, movement.Delta))
+    // Дод. 1: Join та GroupJoin двох колекцій
+    public static IReadOnlyList<LoanLine> JoinLoans(
+        IEnumerable<BookCopy> copies,
+        IEnumerable<(string CopyId, string ReaderId, int Days)> loans) =>
+        copies.Join(
+                loans,
+                copy => copy.Id,
+                loan => loan.CopyId,
+                (copy, loan) => new LoanLine(copy.Id, loan.ReaderId, loan.Days))
             .ToList();
 
-    public static IReadOnlyList<ProductMovementSummary> GroupJoinMovements(
-        IEnumerable<Product> products,
-        IEnumerable<(string ProductId, int Delta)> movements) =>
-        products.GroupJoin(
-                movements,
-                product => product.Id,
-                movement => movement.ProductId,
-                (product, group) =>
+    public static IReadOnlyList<CopyLoansSummary> GroupJoinLoans(
+        IEnumerable<BookCopy> copies,
+        IEnumerable<(string CopyId, string ReaderId, int Days)> loans) =>
+        copies.GroupJoin(
+                loans,
+                copy => copy.Id,
+                loan => loan.CopyId,
+                (copy, group) =>
                 {
-                    var deltas = group.ToList();
-                    return new ProductMovementSummary(
-                        product.Sku,
-                        product.Name,
-                        deltas.Count,
-                        deltas.Sum(m => m.Delta));
+                    var items = group.ToList();
+                    return new CopyLoansSummary(copy.Id, copy.Title, items.Count, items.Sum(x => x.Days));
                 })
-            .OrderByDescending(x => x.TotalDelta)
-            .ThenBy(x => x.Sku, StringComparer.Ordinal)
+            .OrderByDescending(x => x.TotalDays)
+            .ThenBy(x => x.CopyId, StringComparer.Ordinal)
             .ToList();
 
-    // --- Додаткове завдання 2: Власний метод-розширення TopBy<T> у двох звітах ---
-    public static IEnumerable<T> TopBy<T>(
-        this IEnumerable<T> source,
-        Func<T, int> keySelector,
-        int n)
+    public static IReadOnlyList<(string CopyId, string ReaderId, int Days)> SampleLoans(IEnumerable<BookCopy> copies) =>
+        copies
+            .Take(4)
+            .Select((c, idx) => (c.Id, $"R-0{idx + 1}", (idx + 1) * 3))
+            .Concat(copies.Take(2).Select(c => (c.Id, "R-05", 5)))
+            .ToList();
+
+    // Дод. 2: Власний метод-розширення TopBy<T> у двох звітах
+    public static IEnumerable<T> TopBy<T>(this IEnumerable<T> source, Func<T, int> keySelector, int n)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(keySelector);
@@ -102,73 +89,57 @@ public static class ReportService
             .Take(n);
     }
 
-    public static IReadOnlyList<StockLine> TopByExtension(IEnumerable<Product> source, int n) =>
+    public static IReadOnlyList<StockLine> TopAvailableExtension(IEnumerable<BookCopy> source, int n) =>
         source
-            .TopBy(p => p.Quantity, n)
-            .Select(p => new StockLine(p.Sku, p.Name, p.Quantity, p.Unit))
+            .TopBy(c => c.IsIssued ? 0 : 1, n)
+            .Select(c => new StockLine(c.Id, c.Title, StockScore(c), "вільні"))
             .ToList();
 
-    public static IReadOnlyList<StockLine> LeastByExtension(IEnumerable<Product> source, int n) =>
+    public static IReadOnlyList<StockLine> TopIssuedExtension(IEnumerable<BookCopy> source, int n) =>
         source
-            .TopBy(p => -p.Quantity, n)
-            .Select(p => new StockLine(p.Sku, p.Name, p.Quantity, p.Unit))
+            .TopBy(c => c.IsIssued ? 1 : 0, n)
+            .Select(c => new StockLine(c.Id, c.Title, c.IsIssued ? 1 : 0, "видані"))
             .ToList();
 
-    // --- Додаткове завдання 3: Синтаксис запитів (query syntax) ---
-    public static IReadOnlyList<GroupSummary> ByUnitQuerySyntax(IEnumerable<Product> source)
+    // Дод. 3: Синтаксис запитів (query syntax)
+    public static IReadOnlyList<GroupSummary> ByUnitQuerySyntax(IEnumerable<BookCopy> source)
     {
         var query =
-            from product in source
-            group product by product.Unit into g
-            let totalQty = g.Sum(p => p.Quantity)
-            orderby totalQty descending, g.Key ascending
-            select new GroupSummary(g.Key, g.Count(), totalQty);
+            from copy in source
+            group copy by copy.Isbn into g
+            let availableSum = g.Sum(c => StockScore(c))
+            orderby availableSum descending, g.Key ascending
+            select new GroupSummary(g.Key, g.Count(), availableSum);
 
         return query.ToList();
     }
 
-    // --- Додаткове завдання 4: Stopwatch на 100 000 записів ---
-    public static BenchmarkResult Benchmark100k()
+    // Дод. 4: Stopwatch на 100 000 записів
+    public static BenchmarkSummary Benchmark100k()
     {
         var generated = Enumerable.Range(1, 100_000)
-            .Select(i => Product.Create(
-                $"id-{i:D6}",
-                $"SKU-{i:D6}",
-                $"Позиція {i}",
-                i % 3 == 0 ? "кг" : (i % 2 == 0 ? "шт" : "упак"),
-                i % 150))
+            .Select(i => BookCopy.Create($"C-{i:D6}", $"978-0-{(i % 90) + 10:D2}-001", $"Книга {i}", i % 2 == 0))
             .ToList();
 
         var swWithout = Stopwatch.StartNew();
-        var withoutMid = generated
-            .Where(p => p.Quantity < 25)
-            .OrderBy(p => p.Quantity)
-            .ThenBy(p => p.Sku, StringComparer.Ordinal)
-            .Select(p => new StockLine(p.Sku, p.Name, p.Quantity, p.Unit))
+        var r1 = generated
+            .Where(c => !c.IsIssued)
+            .OrderBy(c => c.Title, StringComparer.Ordinal)
+            .ThenBy(c => c.Id, StringComparer.Ordinal)
+            .Select(c => new StockLine(c.Id, c.Title, 1, c.Isbn))
             .ToList();
         swWithout.Stop();
 
         var swWith = Stopwatch.StartNew();
-        var withMid = generated
-            .Where(p => p.Quantity < 25)
+        var r2 = generated
+            .Where(c => !c.IsIssued)
             .ToList()
-            .OrderBy(p => p.Quantity)
-            .ThenBy(p => p.Sku, StringComparer.Ordinal)
-            .Select(p => new StockLine(p.Sku, p.Name, p.Quantity, p.Unit))
+            .OrderBy(c => c.Title, StringComparer.Ordinal)
+            .ThenBy(c => c.Id, StringComparer.Ordinal)
+            .Select(c => new StockLine(c.Id, c.Title, 1, c.Isbn))
             .ToList();
         swWith.Stop();
 
-        return new BenchmarkResult(
-            swWithout.ElapsedMilliseconds,
-            swWith.ElapsedMilliseconds,
-            withoutMid.Count + withMid.Count);
+        return new BenchmarkSummary(swWithout.ElapsedMilliseconds, swWith.ElapsedMilliseconds, r1.Count + r2.Count);
     }
-
-    // Допоміжний метод для формування тестових рухів у Cli без Where/GroupBy у Program.cs
-    public static IReadOnlyList<(string ProductId, int Delta)> SampleMovements(IEnumerable<Product> source) =>
-        source
-            .Take(4)
-            .Select((p, idx) => (p.Id, idx % 2 == 0 ? 10 : -4))
-            .Concat(source.Take(2).Select(p => (p.Id, 5)))
-            .ToList();
 }
